@@ -171,74 +171,158 @@
         let app, auth, db = null;
         const appId = "calendar-bba90-work-calendar";
 
+        // 30분(밀리초 단위) 자동 로그아웃 설정
+        const AUTO_LOGOUT_MS = 30 * 60 * 1000;
+        const SESSION_ACTIVE_KEY = "calendar_session_active";
+        const LAST_ACTIVITY_KEY = "calendar_last_activity";
+        let inactivityTimer = null;
+
         window.cloudData = {
             holidays: {},
             rules: {},
             schedules: {}
         };
 
-        try {
-            app = initializeApp(firebaseConfig);
-            auth = getAuth(app);
-            db = getFirestore(app);
+        function clearAutoLogoutTimer() {
+            if (inactivityTimer) {
+                clearTimeout(inactivityTimer);
+                inactivityTimer = null;
+            }
+        }
 
-            setPersistence(auth, browserSessionPersistence).catch((error) => {
-                console.warn("Persistence error:", error);
-            });
+        async function forceAutoLogout(reasonMsg) {
+            clearAutoLogoutTimer();
+            sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+            sessionStorage.removeItem(LAST_ACTIVITY_KEY);
+            if (auth && auth.currentUser) {
+                try {
+                    await signOut(auth);
+                } catch (e) {}
+            }
+            document.getElementById('auth-overlay').classList.remove('hidden');
+            if (reasonMsg && typeof showAlert === 'function') {
+                showAlert(reasonMsg);
+            }
+        }
 
-            onAuthStateChanged(auth, async (user) => {
-                const overlay = document.getElementById('auth-overlay');
-                const syncElem = document.getElementById('sync-status');
-                if (user) {
-                    overlay.classList.add('hidden');
-                    if (syncElem) syncElem.classList.add('hidden');
-                    
-                    try {
-                        const docRef = doc(db, "artifacts_data", appId);
-                        const docSnap = await getDoc(docRef);
+        function resetAutoLogoutTimer() {
+            if (!auth || !auth.currentUser) return;
+            const now = Date.now();
+            sessionStorage.setItem(LAST_ACTIVITY_KEY, String(now));
+            clearAutoLogoutTimer();
+            inactivityTimer = setTimeout(() => {
+                forceAutoLogout("30분 동안 활동이 없어 자동 로그아웃되었습니다.");
+            }, AUTO_LOGOUT_MS);
+        }
+
+        function checkSessionTimeout() {
+            if (!auth || !auth.currentUser) return false;
+            const lastActivity = Number(sessionStorage.getItem(LAST_ACTIVITY_KEY) || 0);
+            if (lastActivity > 0 && Date.now() - lastActivity >= AUTO_LOGOUT_MS) {
+                forceAutoLogout("30분이 경과하여 자동 로그아웃되었습니다.");
+                return true;
+            }
+            return false;
+        }
+
+        // 사용자 활동 감지 (클릭, 터치, 키 입력, 스크롤 시 30분 타이머 초기화)
+        ['click', 'touchstart', 'keydown', 'scroll'].forEach(evt => {
+            window.addEventListener(evt, () => {
+                if (auth && auth.currentUser && !checkSessionTimeout()) {
+                    resetAutoLogoutTimer();
+                }
+            }, { passive: true });
+        });
+
+        // 모바일 화면을 껐다가 다시 켰을 때 30분 경과 여부 즉시 확인
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') {
+                checkSessionTimeout();
+            }
+        });
+
+        async function initFirebase() {
+            try {
+                app = initializeApp(firebaseConfig);
+                auth = getAuth(app);
+                db = getFirestore(app);
+
+                // 인증 상태 감시 전에 반드시 세션 지속성(창 닫으면 로그아웃)을 먼저 적용
+                await setPersistence(auth, browserSessionPersistence);
+
+                // 새 창/새 탭으로 열었거나 이전 로컬 세션이 남아있는 경우 강제 로그아웃
+                if (auth.currentUser && !sessionStorage.getItem(SESSION_ACTIVE_KEY)) {
+                    await signOut(auth);
+                }
+
+                onAuthStateChanged(auth, async (user) => {
+                    const overlay = document.getElementById('auth-overlay');
+                    const syncElem = document.getElementById('sync-status');
+                    if (user) {
+                        // 현재 탭에서 정상 로그인한 세션이 아니면 차단
+                        if (!sessionStorage.getItem(SESSION_ACTIVE_KEY)) {
+                            await signOut(auth);
+                            return;
+                        }
+                        if (checkSessionTimeout()) return;
+
+                        overlay.classList.add('hidden');
+                        if (syncElem) syncElem.classList.add('hidden');
+                        resetAutoLogoutTimer();
                         
-                        if (docSnap.exists()) {
-                            const firestoreData = docSnap.data() || {};
-                            const savedCloudData = firestoreData.cloudData || {};
+                        try {
+                            const docRef = doc(db, "artifacts_data", appId);
+                            const docSnap = await getDoc(docRef);
+                            
+                            if (docSnap.exists()) {
+                                const firestoreData = docSnap.data() || {};
+                                const savedCloudData = firestoreData.cloudData || {};
 
-                            const oldRootSchedules = firestoreData.schedules || firestoreData.customSchedules || {};
-                            const newNestedSchedules = savedCloudData.schedules || {};
-                            const hasNestedSchedules = Object.keys(newNestedSchedules).length > 0;
-                            const hasOldSchedules = Object.keys(oldRootSchedules).length > 0;
+                                const oldRootSchedules = firestoreData.schedules || firestoreData.customSchedules || {};
+                                const newNestedSchedules = savedCloudData.schedules || {};
+                                const hasNestedSchedules = Object.keys(newNestedSchedules).length > 0;
+                                const hasOldSchedules = Object.keys(oldRootSchedules).length > 0;
 
-                            window.cloudData = {
-                                ...savedCloudData,
-                                holidays: savedCloudData.holidays || firestoreData.holidays || {},
-                                rules: savedCloudData.rules || firestoreData.rules || {},
-                                schedules: hasNestedSchedules ? newNestedSchedules :
-                                    (hasOldSchedules ? oldRootSchedules : {})
-                            };
+                                window.cloudData = {
+                                    ...savedCloudData,
+                                    holidays: savedCloudData.holidays || firestoreData.holidays || {},
+                                    rules: savedCloudData.rules || firestoreData.rules || {},
+                                    schedules: hasNestedSchedules ? newNestedSchedules :
+                                        (hasOldSchedules ? oldRootSchedules : {})
+                                };
 
-                            const needsMigration = hasOldSchedules && !hasNestedSchedules;
-                            if (needsMigration || !firestoreData.cloudData) {
+                                const needsMigration = hasOldSchedules && !hasNestedSchedules;
+                                if (needsMigration || !firestoreData.cloudData) {
+                                    await setDoc(docRef, { cloudData: window.cloudData }, { merge: true });
+                                }
+                            } else {
+                                window.cloudData = { holidays: {}, rules: {}, schedules: {} };
                                 await setDoc(docRef, { cloudData: window.cloudData }, { merge: true });
                             }
-                        } else {
-                            window.cloudData = { holidays: {}, rules: {}, schedules: {} };
-                            await setDoc(docRef, { cloudData: window.cloudData }, { merge: true });
+                        } catch (e) {
+                            console.error("Cloud load error:", e);
                         }
-                    } catch (e) {
-                        console.error("Cloud load error:", e);
+                        if (typeof window.renderCalendar === 'function') {
+                            window.renderCalendar();
+                        }
+                    } else {
+                        clearAutoLogoutTimer();
+                        sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+                        sessionStorage.removeItem(LAST_ACTIVITY_KEY);
+                        overlay.classList.remove('hidden');
+                        if (syncElem) {
+                            syncElem.innerText = '🔒 인증 필요';
+                            syncElem.classList.remove('hidden');
+                        }
                     }
-                    if (typeof window.renderCalendar === 'function') {
-                        window.renderCalendar();
-                    }
-                } else {
-                    overlay.classList.remove('hidden');
-                    if (syncElem) {
-                        syncElem.innerText = '🔒 인증 필요';
-                        syncElem.classList.remove('hidden');
-                    }
-                }
-            });
-        } catch (err) {
-            document.getElementById('auth-overlay').classList.add('hidden');
+                });
+            } catch (err) {
+                console.error("Firebase init error:", err);
+                document.getElementById('auth-overlay').classList.remove('hidden');
+            }
         }
+
+        initFirebase();
 
         window.handleLogin = async function() {
             const email = document.getElementById('auth-email').value.trim();
@@ -252,16 +336,26 @@
             }
 
             try {
+                // 로그인 직전 세션 지속성 재확정 (창 닫으면 로그인 만료)
+                await setPersistence(auth, browserSessionPersistence);
+                sessionStorage.setItem(SESSION_ACTIVE_KEY, "true");
+                sessionStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
                 await signInWithEmailAndPassword(auth, email, password);
                 errorMsg.classList.add('hidden');
-                showAlert("로그인 성공!");
+                resetAutoLogoutTimer();
+                showAlert("로그인 성공! (30분 미사용 시 자동 로그아웃)");
             } catch (error) {
+                sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+                sessionStorage.removeItem(LAST_ACTIVITY_KEY);
                 errorMsg.innerText = "로그인 실패: 이메일이나 비밀번호를 다시 확인해주세요.";
                 errorMsg.classList.remove('hidden');
             }
         };
 
         window.handleLogout = async function() {
+            clearAutoLogoutTimer();
+            sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+            sessionStorage.removeItem(LAST_ACTIVITY_KEY);
             if (auth) {
                 try {
                     await signOut(auth);
@@ -469,14 +563,12 @@
                     if (type === '반차') {
                         badge.classList.add('bg-pink-100', 'text-pink-900');
                     } else {
-                        // off, 연차, R 모두 이 off 색상과 동일하게 적용
                         badge.classList.add('bg-pink-700', 'text-white');
                     }
                 } else if (workerName === '윤') {
                     if (type === '반차') {
                         badge.classList.add('bg-amber-100', 'text-amber-900');
                     } else {
-                        // off, 연차, R 모두 윤 off 색상과 동일하게 적용
                         badge.style.backgroundColor = '#F79646';
                         badge.style.color = '#ffffff';
                     }
