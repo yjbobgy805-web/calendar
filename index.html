@@ -1051,7 +1051,7 @@
                             sched[w].forEach(t => {
                                 if (stats[w][t] !== undefined) {
                                     stats[w][t]++;
-                                    let dateStrFormat = `${curr.getMonth() + 1}.${curr.getDate()}`;
+                                    let dateStrFormat = `${curr.getMonth() + 1}/${curr.getDate()}`;
                                     if (t === '연차') {
                                         if (w === '윤') yoonLeaves.push(dateStrFormat);
                                         if (w === '이') leeLeaves.push(dateStrFormat);
@@ -1072,7 +1072,7 @@
                                 albaStats[aName] = { count: 0, dates: [] };
                             }
                             albaStats[aName].count++;
-                            albaStats[aName].dates.push(`${curr.getMonth() + 1}.${curr.getDate()}`);
+                            albaStats[aName].dates.push(`${curr.getMonth() + 1}/${curr.getDate()}`);
                         });
                     }
                     curr.setDate(curr.getDate() + 1);
