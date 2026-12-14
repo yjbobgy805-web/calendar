@@ -92,6 +92,8 @@
 
     <!-- 실시간 연결 상태 및 최초 로딩 화면 -->
     <div id="sync-bar" class="w-full max-w-2xl mx-auto px-4 pb-2 text-right">
+        <span class="text-[10px] text-gray-400 mr-1">보호판 1.0</span>
+        <button id="backup-btn" onclick="downloadScheduleBackup()" disabled class="text-xs bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full font-medium mr-1 disabled:opacity-40">↓ 백업</button>
         <span id="sync-status" role="status" aria-live="polite" class="text-xs bg-gray-100 text-gray-600 px-2 py-0.5 rounded-full font-medium">🔒 인증 필요</span>
     </div>
     <div id="sync-overlay" hidden class="fixed inset-0 bg-[#FAF8F5] flex items-center justify-center px-4">
@@ -175,7 +177,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
         import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
-        import { getFirestore, doc, onSnapshot, runTransaction, FieldPath } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+        import { getFirestore, doc, onSnapshot, runTransaction, FieldPath, getDocFromServer } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
         const firebaseConfig = {
             apiKey: "AIzaSyCSVJHZq98siZ9y4Tf4suwv5EL2hxQKIYk",
@@ -187,7 +189,9 @@
         };
 
         let app, auth, db = null;
+        // 영구 데이터 문서 ID: HTML 버전을 올려도 절대 변경하지 않습니다.
         const appId = "calendar-bba90-work-calendar";
+        const UI_VERSION = '보호판 1.0';
         const AUTO_LOGOUT_MS = 30 * 60 * 1000;
         const SESSION_ACTIVE_KEY = "calendar_session_active";
         const LAST_ACTIVITY_KEY = "calendar_last_activity";
@@ -208,13 +212,24 @@
             return !!(auth?.currentUser && sessionStorage.getItem(SESSION_ACTIVE_KEY));
         }
 
-        // 구버전의 루트 일정도 읽되, 조회만으로는 Firebase에 쓰지 않습니다.
-        function unpackData(raw = {}) {
-            const nested = raw.cloudData || {};
-            const old = Object.keys(raw.schedules || {}).length ? raw.schedules : (raw.customSchedules || {});
-            const schedules = Object.keys(nested.schedules || {}).length ? nested.schedules : old;
-            return { ...nested, holidays: nested.holidays || raw.holidays || {},
-                rules: nested.rules || raw.rules || {}, schedules: schedules || {} };
+        // 확인된 단일 경로만 읽습니다. 과거 루트 일정 자동 복원/이전 금지.
+        const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
+        function unpackData(raw) {
+            const nested = raw?.cloudData;
+            if (!isMap(nested) || !isMap(nested.schedules) || !Object.keys(nested.schedules).length) {
+                throw new Error('CANONICAL_DATA_MISSING');
+            }
+            return { ...nested, holidays: nested.holidays || {}, rules: nested.rules || {}, schedules: nested.schedules };
+        }
+        function dataProtectionError() {
+            stopSync();
+            hasLoaded = false;
+            window.cloudData = emptyData();
+            $('calendar-days').replaceChildren();
+            $('stats-content').replaceChildren();
+            $('edit-modal').classList.add('hidden');
+            $('stats-modal').classList.add('hidden');
+            setState('error', '기존 일정 데이터가 없거나 비어 있습니다. 보호를 위해 저장을 차단했습니다. Firebase의 기존 문서를 확인해 주세요.');
         }
 
         function updateUI() {
@@ -236,6 +251,7 @@
             $('sync-spinner').classList.toggle('hidden', syncState !== 'loading');
             $('sync-retry-btn').hidden = syncState !== 'error' && syncState !== 'offline';
             $('manual-sync-btn').disabled = saving || !sessionValid();
+            $('backup-btn').disabled = !serverReady || saving || !sessionValid();
             document.querySelectorAll('#edit-modal button, #edit-modal input').forEach(el => { el.disabled = saving; });
             $('modal-save-btn').disabled = !serverReady || saving || !sessionValid();
         }
@@ -373,7 +389,12 @@
                     }
                     clearTimeout(loadTimer); loadTimer = null;
                     retryCount = 0;
-                    window.cloudData = unpackData(snap.exists() ? snap.data() : {});
+                    try {
+                        window.cloudData = unpackData(snap.exists() ? snap.data() : null);
+                    } catch (error) {
+                        console.error('Canonical data check:', error);
+                        dataProtectionError(); return;
+                    }
                     hasLoaded = true; serverReady = true;
                     window.renderCalendar();
                     if (!$('stats-modal').classList.contains('hidden')) renderStatsContent();
@@ -387,6 +408,32 @@
             retryCount = 0;
             attachListener();
         }
+
+        window.downloadScheduleBackup = async function() {
+            if (!window.canEditSchedule(true)) return;
+            if (!confirm('근무일정과 메모가 포함된 백업 파일을 다운로드합니다. 개인 또는 승인된 보안 저장소에 보관해 주세요.')) return;
+            const epoch = sessionEpoch, uid = auth.currentUser.uid;
+            try {
+                const snap = await getDocFromServer(doc(db, 'artifacts_data', appId));
+                if (epoch !== sessionEpoch || !sessionValid() || auth.currentUser.uid !== uid || checkSessionTimeout()) return;
+                if (snap.metadata.hasPendingWrites) throw new Error('PENDING_WRITES');
+                const raw = snap.exists() ? snap.data() : null;
+                const data = unpackData(raw);
+                const timestamp = new Date();
+                const payload = { format: 'work-calendar-backup-v1', documentPath: 'artifacts_data/' + appId,
+                    exportedAt: timestamp.toISOString(), scheduleCount: Object.keys(data.schedules).length,
+                    cloudData: raw.cloudData };
+                const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url; a.download = '근무일정_백업_' + timestamp.toISOString().replace(/[:.]/g, '-') + '.json';
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+                showAlert('서버 일정 ' + payload.scheduleCount + '개를 백업했습니다.');
+            } catch (error) {
+                console.error('Backup error:', error);
+                showAlert('서버 백업 실패: 연결 및 기존 데이터를 확인해 주세요.');
+            }
+        };
 
         window.manualCloudSave = function() {
             if (saving) return;
@@ -476,19 +523,12 @@
                 await runTransaction(db, async tx => {
                     if (epoch !== sessionEpoch || !sessionValid() || auth.currentUser.uid !== uid) throw new Error('SESSION_ENDED');
                     const snap = await tx.get(ref);
-                    const raw = snap.exists() ? snap.data() : {};
+                    const raw = snap.exists() ? snap.data() : null;
                     const data = unpackData(raw);
                     if (signature(data.schedules[date]) !== originalSignature) throw new Error('DATE_CONFLICT');
                     if (epoch !== sessionEpoch || !sessionValid() || auth.currentUser.uid !== uid) throw new Error('SESSION_ENDED');
-                    if (!Object.keys(raw.cloudData?.schedules || {}).length) {
-                        // 기존 루트 일정이 있다면 최초 수정 시에만 안전하게 이전합니다.
-                        tx.set(ref, { cloudData: { schedules: { ...data.schedules, [date]: schedule } } },
-                            { mergeFields: [new FieldPath('cloudData', 'schedules')] });
-                    } else {
-                        // 다른 날짜, 공휴일, 기타 필드는 절대 함께 덮어쓰지 않습니다.
-                        tx.set(ref, { cloudData: { schedules: { [date]: schedule } } },
-                            { mergeFields: [new FieldPath('cloudData', 'schedules', date)] });
-                    }
+                    // update는 문서가 없으면 실패하며, 지정한 날짜 필드만 수정합니다.
+                    tx.update(ref, new FieldPath('cloudData', 'schedules', date), schedule);
                 });
                 if (epoch !== sessionEpoch || !sessionValid()) return false;
                 showAlert('근무일정이 저장되었습니다!');
@@ -496,7 +536,10 @@
             } catch (error) {
                 console.error('Schedule save error:', error);
                 if (epoch !== sessionEpoch) return false;
-                if (error.message === 'DATE_CONFLICT') {
+                if (error.message === 'CANONICAL_DATA_MISSING') {
+                    dataProtectionError();
+                    showAlert('기존 데이터가 확인되지 않아 저장을 차단했습니다.');
+                } else if (error.message === 'DATE_CONFLICT') {
                     showAlert('다른 곳에서 이 날짜를 수정했습니다. 입력 내용을 확인하고 날짜를 다시 열어 주세요.');
                     startSync();
                 } else if (error.message !== 'SESSION_ENDED') {
