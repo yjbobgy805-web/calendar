@@ -159,7 +159,8 @@
             <div>금</div>
             <div class="text-blue-500">토</div>
         </div>
-        <div id="calendar-days" class="calendar-grid gap-1 bg-white p-3 rounded-2xl shadow-sm border border-gray-100">
+        <!-- 달력 전체 외곽선을 border-gray-200으로 약간 더 선명하게 조정 -->
+        <div id="calendar-days" class="calendar-grid gap-1 bg-white p-3 rounded-2xl shadow-sm border border-gray-200">
         </div>
     </main>
 
@@ -970,7 +971,8 @@
 
         function createCell(dayOrDate, isOtherMonth, isPrevOrNext) {
             const cell = document.createElement('div');
-            cell.className = "min-h-[85px] sm:min-h-[100px] p-1 rounded-lg sm:rounded-xl border border-gray-100 flex flex-col justify-between transition relative";
+            // 날짜 칸 테두리를 border-gray-100에서 border-gray-300으로 변경해 하루하루를 또렷하게 구분
+            cell.className = "min-h-[85px] sm:min-h-[100px] p-1 rounded-lg sm:rounded-xl border border-gray-300 flex flex-col justify-between transition relative";
 
             if (isOtherMonth && (isPrevOrNext === null || typeof dayOrDate === 'number')) {
                 cell.classList.add('bg-gray-50/50', 'opacity-40');
