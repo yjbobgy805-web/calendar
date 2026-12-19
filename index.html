@@ -1449,6 +1449,43 @@
                 }
             }, { passive: true });
             calendar.addEventListener('touchcancel', function () { tracking = false; }, { passive: true });
+
+            // PC: 마우스 드래그로 월 이동 (폰 스와이프와 동일)
+            let mouseDown = false, mx = 0, my = 0, dragged = false;
+            calendar.addEventListener('mousedown', function (event) {
+                if (event.button !== 0 || event.target.closest('button, input, select, textarea, a')) return;
+                mouseDown = true; dragged = false;
+                mx = event.clientX; my = event.clientY;
+            });
+            window.addEventListener('mousemove', function (event) {
+                if (!mouseDown) return;
+                if (Math.abs(event.clientX - mx) > 8 || Math.abs(event.clientY - my) > 8) {
+                    dragged = true;
+                    calendar.style.userSelect = 'none';
+                    calendar.style.cursor = 'grabbing';
+                }
+            });
+            window.addEventListener('mouseup', function (event) {
+                if (!mouseDown) return;
+                mouseDown = false;
+                calendar.style.userSelect = '';
+                calendar.style.cursor = '';
+                if (!dragged) return;
+                const modalOpen = !document.getElementById('memo-editor').hidden || ['edit-modal', 'stats-modal'].some(id => {
+                    const el = document.getElementById(id);
+                    return el && !el.classList.contains('hidden');
+                });
+                if (modalOpen) return;
+                const dx = event.clientX - mx;
+                const dy = event.clientY - my;
+                if (Math.abs(dx) >= 55 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                    window.changeMonth(dx < 0 ? 1 : -1);
+                }
+            });
+            // 드래그 직후 날짜 칸 클릭(일정 편집 창 열림) 방지
+            calendar.addEventListener('click', function (event) {
+                if (dragged) { event.stopPropagation(); event.preventDefault(); dragged = false; }
+            }, true);
         })();
     </script>
 </body>
